@@ -9,6 +9,7 @@ import {
   unitPrice, validEAN,
 } from './lib.js';
 import { registerSW } from './pwa.js';
+import { DEFAULT_LIVE, cleanLive, diagnose, findByBarcode, getPosition, refreshOffers } from './market.js';
 
 /* ================= Veri ================= */
 
@@ -484,7 +485,59 @@ function OfferSheet({ product, stores, onClose, onSave }) {
   );
 }
 
-function SettingsSheet({ onClose, theme, setTheme, counts, onExport, onImport, onReset }) {
+function LiveSettings({ live, setLive }) {
+  const [busy, setBusy] = useState('');
+  const [msg, setMsg] = useState('');
+  const [steps, setSteps] = useState(null);
+  const [proxy, setProxy] = useState(live.proxy);
+  async function useLocation() {
+    setBusy('geo'); setMsg('');
+    try {
+      const pos = await getPosition();
+      setLive((l) => ({ ...l, lat: pos.lat, lon: pos.lon }));
+      setMsg('Konum kaydedildi. Yalnızca fiyat sorgusu için, yaklaşık olarak gönderilir.');
+    } catch (e) { setMsg(e.message); }
+    setBusy('');
+  }
+  async function test() {
+    setBusy('test'); setSteps(null);
+    try { setSteps(await diagnose(live)); } catch (e) { setSteps([{ ok: false, text: e.message }]); }
+    setBusy('');
+  }
+  return (
+    <section className="set-group">
+      <h3>Fiyat kaynağı</h3>
+      <Segmented label="Canlı fiyat" value={live.on ? 'on' : 'off'} options={[{ id: 'on', label: 'Canlı fiyat açık' }, { id: 'off', label: 'Kapalı' }]} onChange={(v) => setLive((l) => ({ ...l, on: v === 'on' }))} />
+      <Note icon="info" tone="plain">Fiyatlar marketfiyati.org.tr (TÜBİTAK) kaynağından, yakınındaki şubelere göre getirilir. Barkod ve yaklaşık konum bu sunucuya gönderilir.</Note>
+      <div className="field" style={{ marginTop: 14 }}>
+        <label htmlFor="f-km">Arama yarıçapı</label>
+        <select id="f-km" className="input" value={live.km} onChange={(e) => setLive((l) => ({ ...l, km: Number(e.target.value) }))}>
+          {[1, 2, 3, 5, 10].map((k) => <option key={k} value={k}>{k} km</option>)}
+        </select>
+      </div>
+      <div className="field">
+        <button type="button" className="btn block" onClick={useLocation} disabled={busy === 'geo'}>{busy === 'geo' ? 'Konum alınıyor…' : live.lat != null ? 'Konumu yenile' : 'Konumumu kullan'}</button>
+        <p className="field-help flush">{live.lat != null ? 'Konum kayıtlı.' : 'Konum verilmezse sonuçlar eksik olabilir.'}</p>
+      </div>
+      <div className="field">
+        <label htmlFor="f-proxy">Proxy adresi (gerekirse)</label>
+        <div className="inline-field">
+          <input id="f-proxy" className="input" value={proxy} placeholder="https://ad.kullanici.workers.dev" autoComplete="off" inputMode="url" onChange={(e) => setProxy(e.target.value)} />
+          <button type="button" className="btn" onClick={() => { const c = cleanLive({ ...live, proxy }); setLive(c); setProxy(c.proxy); setMsg(c.proxy || !proxy ? 'Proxy kaydedildi.' : 'Adres https:// ile başlamalı.'); }}>Kaydet</button>
+        </div>
+      </div>
+      <button type="button" className="btn block" onClick={test} disabled={busy === 'test'}>{busy === 'test' ? 'Sınanıyor…' : 'Bağlantıyı sına'}</button>
+      {msg && <p className="field-help">{msg}</p>}
+      {steps && (
+        <ul className="field-help" style={{ listStylePosition: 'inside' }}>
+          {steps.map((x, i) => <li key={i}>{x.ok ? '✓' : '✗'} {x.text}</li>)}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function SettingsSheet({ onClose, theme, setTheme, counts, onExport, onImport, onReset, live, setLive }) {
   const [confirm, setConfirm] = useState(false);
   return (
     <Sheet title="Ayarlar" onClose={onClose}>
@@ -492,6 +545,7 @@ function SettingsSheet({ onClose, theme, setTheme, counts, onExport, onImport, o
         <h3>Görünüm</h3>
         <Segmented label="Tema" value={theme} options={THEMES} onChange={setTheme} />
       </section>
+      <LiveSettings live={live} setLive={setLive} />
       <section className="set-group">
         <h3>Veri</h3>
         <div className="list-group">
@@ -524,9 +578,9 @@ function SettingsSheet({ onClose, theme, setTheme, counts, onExport, onImport, o
       </section>
       <section className="set-group">
         <h3>Gizlilik</h3>
-        <Note icon="shield" tone="plain">Tüm veriler yalnızca bu cihazda saklanır. Kamera görüntüsü kaydedilmez ve hiçbir yere gönderilmez.</Note>
+        <Note icon="shield" tone="plain">Kayıtların yalnızca bu cihazda saklanır. Kamera görüntüsü kaydedilmez ve hiçbir yere gönderilmez. Canlı fiyat açıkken yalnızca barkod numarası ve yaklaşık konum fiyat sorgusu için gönderilir.</Note>
       </section>
-      <p className="version">Mikro Barkod 1.0</p>
+      <p className="version">Mikro Barkod 1.1</p>
     </Sheet>
   );
 }
@@ -539,6 +593,10 @@ function App() {
   const [tracked, setTracked] = useStored('mb_track', [], fixCodes);
   const [recent, setRecent] = useStored('mb_recent', [], fixCodes);
   const [theme, setTheme] = useStored('mb_theme', 'system', (v) => (['system', 'light', 'dark'].includes(v) ? v : 'system'));
+
+  const [mkt, setMkt] = useStored('mb_live', DEFAULT_LIVE, cleanLive);
+  const [busy, setBusy] = useState('');
+  const [liveError, setLiveError] = useState('');
 
   const [tab, setTab] = useState('home');
   const [prev, setPrev] = useState('home');
@@ -609,6 +667,53 @@ function App() {
     setQuery(code);
     setTab('search');
     window.scrollTo({ top: 0 });
+    if (mkt.on && !explainBarcode(code)) liveImport(code);
+  }
+
+  // Konum henüz yoksa bir kez sorulur; reddedilirse konumsuz devam edilir.
+  async function withLocation() {
+    if (mkt.lat != null) return mkt;
+    try {
+      const pos = await getPosition();
+      const next = { ...mkt, lat: pos.lat, lon: pos.lon };
+      setMkt(next);
+      return next;
+    } catch {
+      return mkt;
+    }
+  }
+
+  async function liveImport(code) {
+    setBusy(code); setLiveError('');
+    try {
+      const cfg = await withLocation();
+      const found = await findByBarcode(cfg, code, todayISO());
+      if (!found) { setLiveError('Bu barkod fiyat kaynağında bulunamadı. Ürünü elle kaydedebilirsin.'); return; }
+      const clean = sanitizeProduct(found);
+      setProducts((l) => (l.some((x) => x.barcode === clean.barcode) ? l : [clean, ...l]));
+      openProduct(clean.barcode);
+      if (clean.approx) notify('Ürün ada göre tahmini eşleşti, kontrol et', 'error');
+      else if (!clean.offers.length) notify('Ürün bulundu ama yakında fiyat yok');
+      else notify(`${clean.offers.length} mağaza fiyatı getirildi`);
+    } catch (e) {
+      setLiveError(e.message || 'Fiyatlar getirilemedi.');
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function refreshProduct(p) {
+    setBusy(p.barcode); setLiveError('');
+    try {
+      const cfg = await withLocation();
+      const fresh = await refreshOffers(cfg, p, todayISO());
+      setProducts((l) => l.map((x) => (x.barcode === p.barcode ? { ...x, offers: [...fresh.map((o) => sanitizeProduct({ barcode: p.barcode, offers: [o] }).offers[0]).filter(Boolean), ...x.offers.filter((o) => !o.auto)] } : x)));
+      notify(fresh.length ? `${fresh.length} mağaza fiyatı güncellendi` : 'Yakında güncel fiyat bulunamadı', fresh.length ? 'ok' : 'error');
+    } catch (e) {
+      notify(e.message || 'Fiyatlar getirilemedi.', 'error');
+    } finally {
+      setBusy('');
+    }
   }
 
   /* --- Veri işlemleri --- */
@@ -629,7 +734,7 @@ function App() {
       openProduct(clean.barcode);
       notify('Ürün kaydı oluşturuldu');
     } else {
-      setProducts((l) => l.map((x) => (x.barcode === clean.barcode ? { ...clean, offers: x.offers, demo: false } : x)));
+      setProducts((l) => l.map((x) => (x.barcode === clean.barcode ? { ...x, ...clean, mfId: x.mfId, live: x.live, approx: x.approx, offers: x.offers, demo: false } : x)));
       closeSheet();
       notify('Değişiklikler kaydedildi');
     }
@@ -760,7 +865,7 @@ function App() {
           <button type="button" className="btn primary" onClick={openCamera}><Icon name="camera" size={18} />Barkod okut</button>
         </EmptyState>
       )}
-      <Note>Canlı mağaza verisi yoktur. Fiyatlar, senin eklediğin kayıtlardır ve yalnızca bu cihazda saklanır.</Note>
+      <Note>Barkodu okutunca fiyatlar yakınındaki marketlerden (marketfiyati.org.tr) otomatik gelir. Kayıtların yalnızca bu cihazda saklanır.</Note>
     </>
   );
 
@@ -768,7 +873,9 @@ function App() {
     <>
       <div className="section-head tight"><h2>{query.trim() ? 'Arama sonuçları' : 'Tüm ürünler'}</h2><span>{results.length} sonuç</span></div>
       {results.length > 0 && <ProductGrid items={results} favorites={favorites} onOpen={openProduct} onFav={toggleFav} />}
-      {results.length === 0 && looksLikeCode && !explainBarcode(queryDigits) && (
+      {busy && busy === canonicalCode(queryDigits) && <Note icon="info">Fiyatlar marketfiyati.org.tr'den getiriliyor…</Note>}
+      {liveError && !busy && results.length === 0 && <Note tone="warn" icon="alert">{liveError}</Note>}
+      {results.length === 0 && !busy && looksLikeCode && !explainBarcode(queryDigits) && (
         <EmptyState icon="barcode" title="Bu barkod katalogda yok" text="Ürün bilgilerini girerek yeni bir kayıt oluşturabilirsin.">
           <div className="code-chip center"><Icon name="barcode" size={18} /><span className="mono">{canonicalCode(queryDigits)}</span></div>
           <button type="button" className="btn primary" onClick={() => openSheet({ type: 'edit', create: true, product: { barcode: canonicalCode(queryDigits) } })}>
@@ -847,8 +954,12 @@ function App() {
             </div>
 
             <div className="section-head"><h2>Fiyat teklifleri</h2>
-              <button type="button" className="btn sm primary" onClick={() => openSheet({ type: 'offer', code: p.barcode })}><Icon name="plus" size={16} strokeWidth={2.2} />Fiyat ekle</button>
+              <span style={{ display: 'flex', gap: 8 }}>
+                {mkt.on && <button type="button" className="btn sm" disabled={busy === p.barcode} onClick={() => refreshProduct(p)}><Icon name="flip" size={16} />{busy === p.barcode ? 'Getiriliyor…' : 'Fiyatları getir'}</button>}
+                <button type="button" className="btn sm primary" onClick={() => openSheet({ type: 'offer', code: p.barcode })}><Icon name="plus" size={16} strokeWidth={2.2} />Fiyat ekle</button>
+              </span>
             </div>
+            {p.approx && <Note tone="warn" icon="alert">Bu ürün barkodla değil ada göre eşleşti. Paketin aynı olduğundan emin ol.</Note>}
             {offers.length > 0 ? (
               <>
                 <div className="sortrow">
@@ -867,7 +978,7 @@ function App() {
                         <span className="offer-icon"><Icon name="store" size={20} /></span>
                         <span className="offer-text">
                           <strong>{o.store}</strong>
-                          <small>{fmtDate(o.updated)}{up ? ` · ${fmtMoney(up.value)} / ${up.unit}` : ''}</small>
+                          <small>{fmtDate(o.updated)}{up ? ` · ${fmtMoney(up.value)} / ${up.unit}` : ''}{o.where ? ` · ${o.where}` : ''}</small>
                         </span>
                         <span className="offer-price">
                           {best && o.id === best.id && offers.length > 1 && <em className="chip good">En düşük</em>}
@@ -880,11 +991,11 @@ function App() {
                 </ul>
               </>
             ) : (
-              <EmptyState icon="tag" title="Fiyat bulunamadı" text="Uygulama mağaza fiyatlarını kendiliğinden getirmez. Gördüğün fiyatı ekleyerek mağazaları karşılaştırabilirsin.">
+              <EmptyState icon="tag" title="Fiyat bulunamadı" text={mkt.on ? 'Yakındaki şubelerde bu ürün için fiyat yok. “Fiyatları getir” ile tekrar dene, yarıçapı artır veya gördüğün fiyatı elle ekle.' : 'Canlı fiyat kapalı. Ayarlardan açabilir veya gördüğün fiyatı elle ekleyebilirsin.'}>
                 <button type="button" className="btn primary" onClick={() => openSheet({ type: 'offer', code: p.barcode })}><Icon name="plus" size={18} />Fiyat ekle</button>
               </EmptyState>
             )}
-            <Note>Birim fiyat, paket miktarı ve girilen fiyata göre hesaplanır. Fiyat geçmişi grafiği bu sürümde yoktur.</Note>
+            <Note>Birim fiyat, paket miktarı ve fiyata göre hesaplanır. Otomatik fiyatlar en yakın şubelerden gelir; rafta farklı olabilir. Fiyat geçmişi grafiği yoktur.</Note>
           </div>
         </div>
       </>
@@ -914,7 +1025,7 @@ function App() {
         </nav>
         <div className="sidebar-foot">
           <button type="button" className="nav-item" onClick={() => openSheet({ type: 'settings' })}><Icon name="sliders" size={20} /><span>Ayarlar</span></button>
-          <p><Icon name="shield" size={16} />Fiyat verileri yalnızca senin eklediğin kayıtlardan gösterilir.</p>
+          <p><Icon name="shield" size={16} />Fiyatlar marketfiyati.org.tr kaynağından gelir; elle eklediklerin de saklanır.</p>
         </div>
       </aside>
 
@@ -970,7 +1081,7 @@ function App() {
       {sheet?.type === 'settings' && (
         <SettingsSheet onClose={closeSheet} theme={theme} setTheme={setTheme}
           counts={{ products: products.length, favorites: favorites.length, tracked: tracked.length }}
-          onExport={exportData} onImport={importData} onReset={resetAll} />
+          onExport={exportData} onImport={importData} onReset={resetAll} live={mkt} setLive={setMkt} />
       )}
 
       <div className="toast-region" aria-live="polite" role="status">

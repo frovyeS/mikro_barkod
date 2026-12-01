@@ -180,6 +180,7 @@ export function sanitizeOffer(o) {
     store,
     price: Math.round(price * 100) / 100,
     updated: /^\d{4}-\d{2}-\d{2}/.test(o.updated || '') ? o.updated.slice(0, 10) : todayISO(),
+    ...(o.auto === true ? { auto: true, where: str(o.where, 80) } : {}),
   };
 }
 
@@ -198,6 +199,9 @@ export function sanitizeProduct(p) {
     unit: parsed?.unit || str(p.unit, 10),
     art: resolveArt(p),
     demo: p.demo === true,
+    live: p.live === true,
+    approx: p.approx === true,
+    mfId: str(p.mfId, 60),
     offers: Array.isArray(p.offers) ? p.offers.map(sanitizeOffer).filter(Boolean) : [],
   };
 }
