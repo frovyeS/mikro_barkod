@@ -275,3 +275,43 @@ export async function diagnose(cfg) {
   }
   return steps;
 }
+
+/* ---------- Muadil (benzer) ürünler ---------- */
+
+function searchWords(product) {
+  const drop = new Set(String(product.brand || '').toLocaleLowerCase('tr').split(/\s+/).filter(Boolean));
+  const words = String(product.name || '')
+    .split(/\s+/)
+    .filter((w) => w && !/^\d/.test(w) && !/^(g|gr|kg|ml|l|lt|cl|adet|li|lu|lı|lü)$/i.test(w) && !drop.has(w.toLocaleLowerCase('tr')));
+  return words.slice(0, 3).join(' ') || product.name || '';
+}
+
+// Aynı türden başka markalar. Kesin kimlik varsa API'nin "benzer ürün" uç noktası, yoksa ad araması.
+export async function findSimilar(cfg, product, today) {
+  if (!cfg.on) throw new MarketError('off', 'Canlı fiyat kapalı.');
+  const keywords = searchWords(product);
+  let items = [];
+  if (product.mfId) {
+    try {
+      const data = await runSearch(cfg, 'searchSimilarProduct', { id: product.mfId, keywords });
+      items = data?.content || [];
+    } catch (e) {
+      if (e instanceof MarketError && e.kind === 'network') throw e;
+    }
+  }
+  if (!items.length && keywords) {
+    const data = await runSearch(cfg, 'search', { keywords });
+    items = data?.content || [];
+  }
+  const seen = new Set([String(product.mfId || '')]);
+  const out = [];
+  for (const it of items) {
+    const id = String(it?.id || '');
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const offers = offersFromItem(it, today);
+    if (!offers.length) continue;
+    out.push({ id, name: String(it.title || ''), brand: String(it.brand || ''), size: sizeFromItem(it), offers });
+  }
+  return out.slice(0, 12);
+}

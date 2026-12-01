@@ -3,7 +3,7 @@
 // Sadece marketfiyati API'sinin /api/v2/ yollarına, sadece POST ile izin verir.
 
 const TARGET = 'https://api.marketfiyati.org.tr';
-const ALLOWED_PATHS = ['search', 'searchByIdentity', 'nearest'];
+const ALLOWED_PATHS = ['search', 'searchByIdentity', 'searchSimilarProduct', 'nearest'];
 // Kendi sitenin adresini yaz (sonunda / olmadan). Boş bırakırsan herkese açık olur.
 const ALLOWED_ORIGIN = ''; // örn: 'https://KULLANICI.github.io'
 

@@ -9,7 +9,7 @@ import {
   unitPrice, validEAN,
 } from './lib.js';
 import { registerSW } from './pwa.js';
-import { DEFAULT_LIVE, cleanLive, diagnose, findByBarcode, getPosition, refreshOffers } from './market.js';
+import { DEFAULT_LIVE, cleanLive, diagnose, findByBarcode, findSimilar, getPosition, refreshOffers } from './market.js';
 
 /* ================= Veri ================= */
 
@@ -597,6 +597,8 @@ function App() {
   const [mkt, setMkt] = useStored('mb_live', DEFAULT_LIVE, cleanLive);
   const [busy, setBusy] = useState('');
   const [liveError, setLiveError] = useState('');
+  const [alts, setAlts] = useState({ code: null, items: [], loading: false, error: '' });
+  const altCache = useRef(new Map());
 
   const [tab, setTab] = useState('home');
   const [prev, setPrev] = useState('home');
@@ -701,6 +703,24 @@ function App() {
       setBusy('');
     }
   }
+
+  async function loadAlts(p, force = false) {
+    if (!force && altCache.current.has(p.barcode)) { setAlts({ code: p.barcode, items: altCache.current.get(p.barcode), loading: false, error: '' }); return; }
+    setAlts({ code: p.barcode, items: [], loading: true, error: '' });
+    try {
+      const cfg = await withLocation();
+      const items = await findSimilar(cfg, p, todayISO());
+      altCache.current.set(p.barcode, items);
+      setAlts({ code: p.barcode, items, loading: false, error: '' });
+    } catch (e) {
+      setAlts({ code: p.barcode, items: [], loading: false, error: e.message || 'Muadil ürünler getirilemedi.' });
+    }
+  }
+  // Ürün açılınca muadilleri kendiliğinden getir.
+  useEffect(() => {
+    if (tab === 'detail' && selected && mkt.on && !selected.demo) loadAlts(selected);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, selectedCode, mkt.on]);
 
   async function refreshProduct(p) {
     setBusy(p.barcode); setLiveError('');
@@ -995,6 +1015,45 @@ function App() {
                 <button type="button" className="btn primary" onClick={() => openSheet({ type: 'offer', code: p.barcode })}><Icon name="plus" size={18} />Fiyat ekle</button>
               </EmptyState>
             )}
+            {mkt.on && !p.demo && (() => {
+              const mine = unitPrice((best || {}).price, p.size);
+              const rows = (alts.code === p.barcode ? alts.items : []).map((a) => {
+                const top = a.offers[0];
+                return { ...a, top, up: unitPrice(top.price, a.size) };
+              }).sort((x, y) => (x.up && y.up ? x.up.value - y.up.value : x.top.price - y.top.price));
+              const cheapest = rows.find((r) => r.up);
+              return (
+                <>
+                  <div className="section-head"><h2>Muadil ürünler</h2>
+                    <button type="button" className="btn sm" disabled={alts.loading} onClick={() => loadAlts(p, true)}><Icon name="flip" size={16} />{alts.loading ? 'Aranıyor…' : 'Yenile'}</button>
+                  </div>
+                  {alts.code === p.barcode && alts.error && <Note tone="warn" icon="alert">{alts.error}</Note>}
+                  {alts.loading && <p className="field-help">Aynı türden diğer markalar aranıyor…</p>}
+                  {rows.length > 0 && (
+                    <ul className="offers">
+                      {rows.map((r) => {
+                        const cheaper = mine && r.up && r.up.unit === mine.unit && r.up.value < mine.value;
+                        return (
+                          <li key={r.id} className={cheapest && r.id === cheapest.id ? 'offer best' : 'offer'}>
+                            <span className="offer-icon"><Icon name="tag" size={20} /></span>
+                            <span className="offer-text">
+                              <strong>{r.name}</strong>
+                              <small>{[r.brand, r.size].filter(Boolean).join(' · ')}{r.up ? ` · ${fmtMoney(r.up.value)} / ${r.up.unit}` : ''}</small>
+                              <small>{r.offers.slice(0, 4).map((o) => `${o.store} ${fmtMoney(o.price)}`).join(' · ')}</small>
+                            </span>
+                            <span className="offer-price">
+                              {cheaper ? <em className="chip good">Daha ucuz</em> : cheapest && r.id === cheapest.id ? <em className="chip good">En düşük birim</em> : null}
+                              <b>{fmtMoney(r.top.price)}</b>
+                            </span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                  {!alts.loading && !alts.error && alts.code === p.barcode && rows.length === 0 && <p className="field-help">Yakında muadil ürün bulunamadı.</p>}
+                </>
+              );
+            })()}
             <Note>Birim fiyat, paket miktarı ve fiyata göre hesaplanır. Otomatik fiyatlar en yakın şubelerden gelir; rafta farklı olabilir. Fiyat geçmişi grafiği yoktur.</Note>
           </div>
         </div>
