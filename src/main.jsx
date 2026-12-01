@@ -9,6 +9,7 @@ import {
   unitPrice, validEAN,
 } from './lib.js';
 import { registerSW } from './pwa.js';
+import { parseOwnData } from './ownData.js';
 import { OpError, login as opLogin, searchStores, submitPrice } from './openprices.js';
 import { DEFAULT_LIVE, cleanLive, diagnose, findEverywhere, findSimilar, getPosition, refreshEverywhere } from './market.js';
 
@@ -617,7 +618,38 @@ function LiveSettings({ live, setLive }) {
   );
 }
 
-function SettingsSheet({ onClose, theme, setTheme, counts, onExport, onImport, onReset, live, setLive }) {
+function OwnDataSettings({ own, status, hasImport, onImportOwn, onClearOwn }) {
+  return (
+    <section className="set-group">
+      <h3>Kendi fiyat verim</h3>
+      <Note icon="info" tone="plain">
+        Depodaki <b>public/veri/fiyatlarim.txt</b> dosyası otomatik okunur. {status === 'ok' ? `Şu an ${own.priceLines} fiyat, ${own.productCount} ürün yüklü.` : 'Dosya okunuyor…'}
+        {own.errors.length > 0 && ` ${own.errors.length} satır atlandı.`}
+      </Note>
+      {own.errors.length > 0 && (
+        <ul className="field-help" style={{ listStylePosition: 'inside' }}>
+          {own.errors.slice(0, 6).map((e) => <li key={e.line}>Satır {e.line}: {e.msg}</li>)}
+          {own.errors.length > 6 && <li>… ve {own.errors.length - 6} satır daha</li>}
+        </ul>
+      )}
+      <div className="list-group" style={{ marginTop: 12 }}>
+        <label className="list-row" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.querySelector('input').click(); } }}>
+          <span className="lr-icon"><Icon name="upload" size={19} /></span>
+          <span className="lr-text"><strong>Dosyadan yükle (.txt / .csv)</strong><small>Yalnızca bu cihazda kullanılır, depoya yazılmaz</small></span>
+          <input hidden type="file" accept=".txt,.csv,text/plain,text/csv" onChange={onImportOwn} />
+        </label>
+        {hasImport && (
+          <button type="button" className="list-row danger" onClick={onClearOwn}>
+            <span className="lr-icon"><Icon name="trash" size={19} /></span>
+            <span className="lr-text"><strong>Yüklediğim dosyayı kaldır</strong><small>Depodaki dosya etkilenmez</small></span>
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function SettingsSheet({ onClose, theme, setTheme, counts, onExport, onImport, onReset, live, setLive, ownProps }) {
   const [confirm, setConfirm] = useState(false);
   return (
     <Sheet title="Ayarlar" onClose={onClose}>
@@ -625,6 +657,7 @@ function SettingsSheet({ onClose, theme, setTheme, counts, onExport, onImport, o
         <h3>Görünüm</h3>
         <Segmented label="Tema" value={theme} options={THEMES} onChange={setTheme} />
       </section>
+      <OwnDataSettings {...ownProps} />
       <LiveSettings live={live} setLive={setLive} />
       <section className="set-group">
         <h3>Veri</h3>
@@ -677,6 +710,10 @@ function App() {
   const [mkt, setMkt] = useStored('mb_live', DEFAULT_LIVE, cleanLive);
   const [busy, setBusy] = useState('');
   const [liveError, setLiveError] = useState('');
+  const [ownText, setOwnText] = useState('');
+  const [ownStatus, setOwnStatus] = useState('loading');
+  const [ownImport, setOwnImport] = useStored('mb_own', '', (v) => (typeof v === 'string' ? v : ''));
+  const own = useMemo(() => parseOwnData(`${ownText}\n${ownImport}`), [ownText, ownImport]);
   const [op, setOp] = useStored('mb_op', { token: '', user: '' }, (v) => (v && typeof v.token === 'string' && typeof v.user === 'string' ? { token: v.token, user: v.user } : { token: '', user: '' }));
   const [alts, setAlts] = useState({ code: null, items: [], loading: false, error: '' });
   const altCache = useRef(new Map());
@@ -703,6 +740,25 @@ function App() {
     mq.addEventListener?.('change', apply);
     return () => mq.removeEventListener?.('change', apply);
   }, [theme]);
+
+  /* --- Kendi fiyat dosyam: depodan oku, mevcut ürünlere eşitle --- */
+  useEffect(() => {
+    let off = false;
+    fetch(`${import.meta.env.BASE_URL}veri/fiyatlarim.txt`, { cache: 'no-cache' })
+      .then((r) => (r.ok ? r.text() : ''))
+      .then((t) => { if (!off) { setOwnText(t.trimStart().startsWith('<') ? '' : t); setOwnStatus('ok'); } })
+      .catch(() => { /* çevrimdışı: kayıtlı fiyatlar kalır */ });
+    return () => { off = true; };
+  }, []);
+  useEffect(() => {
+    if (ownStatus !== 'ok') return;
+    setProducts((l) => l.map((p) => {
+      const mine = own.products.get(p.barcode)?.offers || [];
+      const rest = p.offers.filter((o) => o.src !== 'own');
+      if (!mine.length && rest.length === p.offers.length) return p;
+      return { ...p, offers: [...mine, ...rest] };
+    }));
+  }, [own, ownStatus]);
 
   /* --- Bildirim --- */
   const notify = useCallback((msg, tone = 'ok') => setToast({ id: uid(), msg, tone }), []);
@@ -747,6 +803,14 @@ function App() {
   function lookup(raw) {
     const code = canonicalCode(raw);
     if (products.some((p) => p.barcode === code)) { openProduct(code); return; }
+    const mine = own.products.get(code);
+    if (mine) {
+      const clean = sanitizeProduct({ ...mine, live: false });
+      setProducts((l) => (l.some((x) => x.barcode === code) ? l : [clean, ...l]));
+      openProduct(code);
+      if (mkt.on) refreshProduct(clean, true); // canlı fiyatlar arkadan eklenir
+      return;
+    }
     setQuery(code);
     setTab('search');
     window.scrollTo({ top: 0 });
@@ -803,15 +867,17 @@ function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, selectedCode, mkt.on]);
 
-  async function refreshProduct(p) {
+  async function refreshProduct(p, quiet = false) {
     setBusy(p.barcode); setLiveError('');
     try {
       const cfg = await withLocation();
       const fresh = await refreshEverywhere(cfg, p, todayISO());
-      setProducts((l) => l.map((x) => (x.barcode === p.barcode ? { ...x, offers: [...fresh.map((o) => sanitizeProduct({ barcode: p.barcode, offers: [o] }).offers[0]).filter(Boolean), ...x.offers.filter((o) => !o.auto)] } : x)));
-      notify(fresh.length ? `${fresh.length} mağaza fiyatı güncellendi` : 'Yakında güncel fiyat bulunamadı', fresh.length ? 'ok' : 'error');
+      const mine = own.products.get(p.barcode)?.offers || [];
+      const clean = (list) => list.map((o) => sanitizeProduct({ barcode: p.barcode, offers: [o] }).offers[0]).filter(Boolean);
+      setProducts((l) => l.map((x) => (x.barcode === p.barcode ? { ...x, offers: [...clean(mine), ...clean(fresh), ...x.offers.filter((o) => !o.auto)] } : x)));
+      if (!quiet) notify(fresh.length ? `${fresh.length} mağaza fiyatı güncellendi` : 'Yakında güncel fiyat bulunamadı', fresh.length ? 'ok' : 'error');
     } catch (e) {
-      notify(e.message || 'Fiyatlar getirilemedi.', 'error');
+      if (!quiet) notify(e.message || 'Fiyatlar getirilemedi.', 'error');
     } finally {
       setBusy('');
     }
@@ -873,6 +939,22 @@ function App() {
     setProducts((l) => l.map((p) => (p.barcode === code ? { ...p, offers: p.offers.filter((o) => o.id !== id) } : p)));
     notify('Fiyat silindi');
   };
+
+  function importOwn(e) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onerror = () => notify('Dosya okunamadı.', 'error');
+    reader.onload = () => {
+      const text = String(reader.result);
+      const r = parseOwnData(text);
+      if (!r.priceLines) { notify(r.errors.length ? `Geçerli satır yok (${r.errors.length} hatalı). Biçimi kontrol et.` : 'Dosyada fiyat satırı yok.', 'error'); return; }
+      setOwnImport(text);
+      notify(`${r.priceLines} fiyat yüklendi${r.errors.length ? `, ${r.errors.length} satır atlandı` : ''}`);
+    };
+    reader.readAsText(file);
+  }
 
   function exportData() {
     const payload = { app: 'mikro-barkod', version: 1, exportedAt: new Date().toISOString(), products, favorites, tracked, recent };
@@ -1092,7 +1174,7 @@ function App() {
                         <span className="offer-icon"><Icon name="store" size={20} /></span>
                         <span className="offer-text">
                           <strong>{o.store}</strong>
-                          <small>{fmtDate(o.updated)}{up ? ` · ${fmtMoney(up.value)} / ${up.unit}` : ''}{o.where ? ` · ${o.where}` : ''}{o.src === 'op' ? ' · Topluluk fiyatı' : ''}</small>
+                          <small>{fmtDate(o.updated)}{up ? ` · ${fmtMoney(up.value)} / ${up.unit}` : ''}{o.where ? ` · ${o.where}` : ''}{o.src === 'op' ? ' · Topluluk fiyatı' : o.src === 'own' ? ' · Kendi verim' : ''}</small>
                         </span>
                         <span className="offer-price">
                           {best && o.id === best.id && offers.length > 1 && <em className="chip good">En düşük</em>}
@@ -1234,7 +1316,8 @@ function App() {
       {sheet?.type === 'settings' && (
         <SettingsSheet onClose={closeSheet} theme={theme} setTheme={setTheme}
           counts={{ products: products.length, favorites: favorites.length, tracked: tracked.length }}
-          onExport={exportData} onImport={importData} onReset={resetAll} live={mkt} setLive={setMkt} />
+          onExport={exportData} onImport={importData} onReset={resetAll} live={mkt} setLive={setMkt}
+          ownProps={{ own, status: ownStatus, hasImport: !!ownImport, onImportOwn: importOwn, onClearOwn: () => { setOwnImport(''); notify('Yüklenen dosya kaldırıldı'); } }} />
       )}
 
       <div className="toast-region" aria-live="polite" role="status">

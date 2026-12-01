@@ -180,7 +180,7 @@ export function sanitizeOffer(o) {
     store,
     price: Math.round(price * 100) / 100,
     updated: /^\d{4}-\d{2}-\d{2}/.test(o.updated || '') ? o.updated.slice(0, 10) : todayISO(),
-    ...(o.auto === true ? { auto: true, where: str(o.where, 80), src: o.src === 'op' ? 'op' : 'mf' } : {}),
+    ...(o.auto === true ? { auto: true, where: str(o.where, 80), src: o.src === 'op' ? 'op' : o.src === 'own' ? 'own' : 'mf' } : {}),
   };
 }
 

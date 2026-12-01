@@ -1,0 +1,23 @@
+# MİKRO BARKOD — KENDİ FİYAT DOSYAM
+# Marketten çektiğin fotoğraflardaki fiyatları buraya yaz. Barkod okutulunca bu fiyatlar anında çıkar.
+#
+# HER SATIR BİR FİYAT GÖZLEMİ. Alanlar noktalı virgülle (;) ayrılır, bu sırayla:
+#   barkod ; mağaza ; fiyat ; tarih ; ürün adı ; marka ; paket ; kategori ; şube
+#
+# İlk dördü ZORUNLU, gerisi isteğe bağlı (boş bırakabilirsin ama ; işaretlerini koru).
+#   barkod : 8, 13 veya 14 haneli, rakam
+#   fiyat  : 42,90 veya 42.90
+#   tarih  : gün.ay.yıl  ->  01.12.2026  (01/12/2026 ve 2026-12-01 de olur). İleri tarih olmaz.
+#   paket  : 1 L, 500 g, 6 adet  (birim fiyat bundan hesaplanır)
+#
+# Aynı ürün için ürün adı/marka/paket bir satırda yazılması yeter, diğer satırlarda boş bırakabilirsin.
+# Aynı ürün ve mağaza için birden çok tarih yazarsan EN YENİ tarihli fiyat gösterilir.
+# # ile başlayan satırlar ve boş satırlar yok sayılır.
+#
+# ÖRNEKLER (başındaki # işaretini kaldırıp kendi verinle değiştir):
+# 8690504012344;A101;42,90;01.12.2026;Tam Yağlı Süt;Pınar;1 L;Süt ürünleri;Siirt Merkez
+# 8690504012344;BİM;41,50;02.12.2026
+#
+# Hatalı satırlar uygulamada Ayarlar > Kendi fiyat verim bölümünde, satır numarasıyla listelenir.
+#
+# ---- Verini bu çizginin altına yaz ----
