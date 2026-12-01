@@ -9,7 +9,8 @@ import {
   unitPrice, validEAN,
 } from './lib.js';
 import { registerSW } from './pwa.js';
-import { DEFAULT_LIVE, cleanLive, diagnose, findByBarcode, findSimilar, getPosition, refreshOffers } from './market.js';
+import { OpError, login as opLogin, searchStores, submitPrice } from './openprices.js';
+import { DEFAULT_LIVE, cleanLive, diagnose, findEverywhere, findSimilar, getPosition, refreshEverywhere } from './market.js';
 
 /* ================= Veri ================= */
 
@@ -427,11 +428,39 @@ function EditSheet({ product, create, onClose, onSave, onDelete }) {
   );
 }
 
-function OfferSheet({ product, stores, onClose, onSave }) {
+function OfferSheet({ product, stores, onClose, onSave, op, setOp, geo }) {
   const [store, setStore] = useState('');
   const [price, setPrice] = useState('');
   const [date, setDate] = useState(todayISO());
   const [errors, setErrors] = useState({});
+  const [share, setShare] = useState(false);
+  const [user, setUser] = useState('');
+  const [pass, setPass] = useState('');
+  const [opBusy, setOpBusy] = useState('');
+  const [opMsg, setOpMsg] = useState('');
+  const [found, setFound] = useState([]);
+  const [osm, setOsm] = useState(null);
+  const [photo, setPhoto] = useState(null);
+
+  async function doLogin() {
+    if (!user.trim() || !pass) { setOpMsg('Kullanıcı adı ve şifreyi yaz.'); return; }
+    setOpBusy('login'); setOpMsg('');
+    try {
+      const token = await opLogin(user, pass);
+      setOp({ token, user: user.trim() });
+      setPass('');
+    } catch (e) { setOpMsg(e.message); }
+    setOpBusy('');
+  }
+  async function findStore() {
+    setOpBusy('store'); setOpMsg(''); setFound([]);
+    try {
+      const r = await searchStores(store, geo?.lat ?? null, geo?.lon ?? null);
+      setFound(r);
+      if (!r.length) setOpMsg('Haritada eşleşen mağaza bulunamadı. Mağaza adını (ör. “Migros”) yaz ve konumunu Ayarlar’dan ver.');
+    } catch (e) { setOpMsg(e.message); }
+    setOpBusy('');
+  }
 
   const amount = parseMoney(price);
   const up = amount > 0 ? unitPrice(amount, product.size) : null;
@@ -443,9 +472,15 @@ function OfferSheet({ product, stores, onClose, onSave }) {
     if (!(amount > 0)) er.price = 'Geçerli bir fiyat gir. Örnek: 42,90';
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) er.date = 'Tarihi seç.';
     else if (date > todayISO()) er.date = 'Tarih ileri bir gün olamaz.';
+    if (share) {
+      if (!op.token) er.share = 'Open Prices’a göndermek için giriş yap.';
+      else if (!osm) er.share = 'Haritadan mağazayı seç.';
+      else if (!photo) er.share = 'Fiyat etiketinin fotoğrafını ekle.';
+      else if (!product.barcode || product.demo) er.share = 'Örnek ürünler gönderilemez.';
+    }
     setErrors(er);
     if (Object.keys(er).length) return;
-    onSave({ id: uid(), store: store.trim(), price: amount, updated: date });
+    onSave({ id: uid(), store: store.trim(), price: amount, updated: date }, share ? { osm, photo, price: amount, date } : null);
   }
 
   return (
@@ -480,6 +515,51 @@ function OfferSheet({ product, stores, onClose, onSave }) {
         <p className="field-help flush">
           {up ? `Birim fiyat: ${fmtMoney(up.value)} / ${up.unit}` : 'Birim fiyat için ürüne geçerli bir paket miktarı ekle.'}
         </p>
+        <label className="list-row" style={{ marginTop: 14 }}>
+          <input type="checkbox" checked={share} onChange={(e) => { setShare(e.target.checked); setErrors((x) => ({ ...x, share: '' })); }} />
+          <span className="lr-text"><strong>Open Prices topluluğuna da gönder</strong><small>Rafta gördüğün fiyatı herkesin kullanabileceği açık veritabanına ekler</small></span>
+        </label>
+        {share && (
+          <div className="set-group" style={{ marginTop: 10 }}>
+            <Note tone="plain" icon="info">Gönderdiğin fiyat, mağaza ve etiket fotoğrafı Open Prices’ta herkese açık (ODbL / CC-BY-SA) yayımlanır. Yalnızca <b>kendi gördüğün</b> fiyatı gönder; fotoğrafta kişi veya kart bilgisi olmasın.</Note>
+            {!op.token ? (
+              <>
+                <div className="field" style={{ marginTop: 12 }}>
+                  <label htmlFor="op-user">Open Food Facts kullanıcı adı</label>
+                  <input id="op-user" className="input" value={user} autoComplete="username" autoCapitalize="none" onChange={(e) => setUser(e.target.value)} />
+                </div>
+                <div className="field">
+                  <label htmlFor="op-pass">Şifre</label>
+                  <input id="op-pass" className="input" type="password" value={pass} autoComplete="current-password" onChange={(e) => setPass(e.target.value)} />
+                  <p className="field-help flush">Şifre kaydedilmez, yalnızca giriş için Open Food Facts’e gönderilir. Hesabın yoksa <a href="https://world.openfoodfacts.org/cgi/user.pl" target="_blank" rel="noopener noreferrer">ücretsiz oluştur</a>.</p>
+                </div>
+                <button type="button" className="btn block" onClick={doLogin} disabled={opBusy === 'login'}>{opBusy === 'login' ? 'Giriş yapılıyor…' : 'Giriş yap'}</button>
+              </>
+            ) : (
+              <p className="field-help">Giriş yapıldı: <b>{op.user}</b> · <button type="button" className="link-btn" onClick={() => setOp({ token: '', user: '' })}>Çıkış</button></p>
+            )}
+            <div className="field" style={{ marginTop: 12 }}>
+              <button type="button" className="btn block" onClick={findStore} disabled={opBusy === 'store' || store.trim().length < 2}>{opBusy === 'store' ? 'Aranıyor…' : osm ? 'Mağazayı değiştir' : 'Mağazayı haritada bul'}</button>
+              {osm && <p className="field-help flush">Seçili: <b>{osm.name}</b>{osm.address ? ` · ${osm.address}` : ''}</p>}
+              {found.length > 0 && (
+                <ul className="offers" style={{ marginTop: 8 }}>
+                  {found.map((f) => (
+                    <li key={`${f.osm_type}${f.osm_id}`} className="offer">
+                      <span className="offer-text"><strong>{f.name}</strong><small>{f.address}</small></span>
+                      <button type="button" className="btn sm" onClick={() => { setOsm(f); setFound([]); setErrors((x) => ({ ...x, share: '' })); }}>Seç</button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <div className="field">
+              <label htmlFor="op-photo">Fiyat etiketinin fotoğrafı (zorunlu)</label>
+              <input id="op-photo" className="input" type="file" accept="image/*" capture="environment" onChange={(e) => { setPhoto(e.target.files?.[0] || null); setErrors((x) => ({ ...x, share: '' })); }} />
+            </div>
+            {opMsg && <p className="field-help">{opMsg}</p>}
+            {errors.share && <p className="field-error" role="alert">{errors.share}</p>}
+          </div>
+        )}
       </form>
     </Sheet>
   );
@@ -508,7 +588,7 @@ function LiveSettings({ live, setLive }) {
     <section className="set-group">
       <h3>Fiyat kaynağı</h3>
       <Segmented label="Canlı fiyat" value={live.on ? 'on' : 'off'} options={[{ id: 'on', label: 'Canlı fiyat açık' }, { id: 'off', label: 'Kapalı' }]} onChange={(v) => setLive((l) => ({ ...l, on: v === 'on' }))} />
-      <Note icon="info" tone="plain">Fiyatlar marketfiyati.org.tr (TÜBİTAK) kaynağından, yakınındaki şubelere göre getirilir. Barkod ve yaklaşık konum bu sunucuya gönderilir.</Note>
+      <Note icon="info" tone="plain">Fiyatlar marketfiyati.org.tr (TÜBİTAK) kaynağından yakınındaki şubelere göre, ek olarak Open Prices topluluk verisinden (ODbL) getirilir. Barkod ve yaklaşık konum bu sunuculara gönderilir.</Note>
       <div className="field" style={{ marginTop: 14 }}>
         <label htmlFor="f-km">Arama yarıçapı</label>
         <select id="f-km" className="input" value={live.km} onChange={(e) => setLive((l) => ({ ...l, km: Number(e.target.value) }))}>
@@ -578,7 +658,7 @@ function SettingsSheet({ onClose, theme, setTheme, counts, onExport, onImport, o
       </section>
       <section className="set-group">
         <h3>Gizlilik</h3>
-        <Note icon="shield" tone="plain">Kayıtların yalnızca bu cihazda saklanır. Kamera görüntüsü kaydedilmez ve hiçbir yere gönderilmez. Canlı fiyat açıkken yalnızca barkod numarası ve yaklaşık konum fiyat sorgusu için gönderilir.</Note>
+        <Note icon="shield" tone="plain">Kayıtların yalnızca bu cihazda saklanır. Kamera görüntüsü kaydedilmez ve hiçbir yere gönderilmez. Canlı fiyat açıkken yalnızca barkod numarası ve yaklaşık konum fiyat sorgusu için gönderilir. Open Prices’a katkı vermeyi sen seçersen fiyat, mağaza ve etiket fotoğrafı yalnızca o fiyat için gönderilir.</Note>
       </section>
       <p className="version">Mikro Barkod 1.1</p>
     </Sheet>
@@ -597,6 +677,7 @@ function App() {
   const [mkt, setMkt] = useStored('mb_live', DEFAULT_LIVE, cleanLive);
   const [busy, setBusy] = useState('');
   const [liveError, setLiveError] = useState('');
+  const [op, setOp] = useStored('mb_op', { token: '', user: '' }, (v) => (v && typeof v.token === 'string' && typeof v.user === 'string' ? { token: v.token, user: v.user } : { token: '', user: '' }));
   const [alts, setAlts] = useState({ code: null, items: [], loading: false, error: '' });
   const altCache = useRef(new Map());
 
@@ -689,14 +770,14 @@ function App() {
     setBusy(code); setLiveError('');
     try {
       const cfg = await withLocation();
-      const found = await findByBarcode(cfg, code, todayISO());
-      if (!found) { setLiveError('Bu barkod fiyat kaynağında bulunamadı. Ürünü elle kaydedebilirsin.'); return; }
-      const clean = sanitizeProduct(found);
+      const res = await findEverywhere(cfg, code, todayISO());
+      if (!res) { setLiveError('Bu barkod fiyat kaynaklarında bulunamadı. Ürünü elle kaydedebilirsin.'); return; }
+      const clean = sanitizeProduct(res.product);
       setProducts((l) => (l.some((x) => x.barcode === clean.barcode) ? l : [clean, ...l]));
       openProduct(clean.barcode);
       if (clean.approx) notify('Ürün ada göre tahmini eşleşti, kontrol et', 'error');
       else if (!clean.offers.length) notify('Ürün bulundu ama yakında fiyat yok');
-      else notify(`${clean.offers.length} mağaza fiyatı getirildi`);
+      else notify(res.warning ? 'Yalnızca topluluk fiyatları getirilebildi' : `${clean.offers.length} mağaza fiyatı getirildi`);
     } catch (e) {
       setLiveError(e.message || 'Fiyatlar getirilemedi.');
     } finally {
@@ -726,7 +807,7 @@ function App() {
     setBusy(p.barcode); setLiveError('');
     try {
       const cfg = await withLocation();
-      const fresh = await refreshOffers(cfg, p, todayISO());
+      const fresh = await refreshEverywhere(cfg, p, todayISO());
       setProducts((l) => l.map((x) => (x.barcode === p.barcode ? { ...x, offers: [...fresh.map((o) => sanitizeProduct({ barcode: p.barcode, offers: [o] }).offers[0]).filter(Boolean), ...x.offers.filter((o) => !o.auto)] } : x)));
       notify(fresh.length ? `${fresh.length} mağaza fiyatı güncellendi` : 'Yakında güncel fiyat bulunamadı', fresh.length ? 'ok' : 'error');
     } catch (e) {
@@ -771,10 +852,22 @@ function App() {
     notify('Ürün silindi');
   }
 
-  function addOffer(code, offer) {
+  function addOffer(code, offer, contribution) {
     setProducts((l) => l.map((p) => (p.barcode === code ? { ...p, offers: [offer, ...p.offers] } : p)));
     closeSheet();
     notify('Fiyat eklendi');
+    if (contribution) shareToOpenPrices(code, contribution);
+  }
+
+  // Yalnızca elle girilen fiyat gönderilir. Sheet kapandıktan sonra arka planda sürer.
+  async function shareToOpenPrices(code, c) {
+    try {
+      await submitPrice({ token: op.token, file: c.photo, store: c.osm, code, price: c.price, date: c.date });
+      notify('Fiyat Open Prices’a gönderildi, teşekkürler!');
+    } catch (e) {
+      if (e instanceof OpError && e.status === 401) setOp({ token: '', user: '' });
+      notify(`Open Prices’a gönderilemedi: ${e.message}`, 'error');
+    }
   }
   const removeOffer = (code, id) => {
     setProducts((l) => l.map((p) => (p.barcode === code ? { ...p, offers: p.offers.filter((o) => o.id !== id) } : p)));
@@ -979,6 +1072,7 @@ function App() {
                 <button type="button" className="btn sm primary" onClick={() => openSheet({ type: 'offer', code: p.barcode })}><Icon name="plus" size={16} strokeWidth={2.2} />Fiyat ekle</button>
               </span>
             </div>
+ {offers.some((o) => o.src === 'op') && <Note tone="plain" icon="info">Topluluk fiyatları Open Prices (Open Food Facts) kaynaklıdır, ODbL lisanslıdır, © Open Food Facts katkıcıları. Gönüllüler girdiği için eski olabilir.</Note>}
             {p.approx && <Note tone="warn" icon="alert">Bu ürün barkodla değil ada göre eşleşti. Paketin aynı olduğundan emin ol.</Note>}
             {offers.length > 0 ? (
               <>
@@ -998,7 +1092,7 @@ function App() {
                         <span className="offer-icon"><Icon name="store" size={20} /></span>
                         <span className="offer-text">
                           <strong>{o.store}</strong>
-                          <small>{fmtDate(o.updated)}{up ? ` · ${fmtMoney(up.value)} / ${up.unit}` : ''}{o.where ? ` · ${o.where}` : ''}</small>
+                          <small>{fmtDate(o.updated)}{up ? ` · ${fmtMoney(up.value)} / ${up.unit}` : ''}{o.where ? ` · ${o.where}` : ''}{o.src === 'op' ? ' · Topluluk fiyatı' : ''}</small>
                         </span>
                         <span className="offer-price">
                           {best && o.id === best.id && offers.length > 1 && <em className="chip good">En düşük</em>}
@@ -1084,7 +1178,7 @@ function App() {
         </nav>
         <div className="sidebar-foot">
           <button type="button" className="nav-item" onClick={() => openSheet({ type: 'settings' })}><Icon name="sliders" size={20} /><span>Ayarlar</span></button>
-          <p><Icon name="shield" size={16} />Fiyatlar marketfiyati.org.tr kaynağından gelir; elle eklediklerin de saklanır.</p>
+          <p><Icon name="shield" size={16} />Veri: marketfiyati.org.tr (TÜBİTAK) ve Open Prices (ODbL). Ücretsiz, reklamsız, ticari değil.</p>
         </div>
       </aside>
 
@@ -1135,7 +1229,7 @@ function App() {
           onSave={(p) => saveProduct(p, !!sheet.create)} onDelete={() => deleteProduct(sheet.product.barcode)} />
       )}
       {sheet?.type === 'offer' && selected && (
-        <OfferSheet product={selected} stores={stores} onClose={closeSheet} onSave={(o) => addOffer(sheet.code, o)} />
+        <OfferSheet product={selected} stores={stores} onClose={closeSheet} onSave={(o, c) => addOffer(sheet.code, o, c)} op={op} setOp={setOp} geo={{ lat: mkt.lat, lon: mkt.lon }} />
       )}
       {sheet?.type === 'settings' && (
         <SettingsSheet onClose={closeSheet} theme={theme} setTheme={setTheme}

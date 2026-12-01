@@ -315,3 +315,74 @@ export async function findSimilar(cfg, product, today) {
   }
   return out.slice(0, 12);
 }
+
+/* ---------- Open Prices (Open Food Facts) — açık lisanslı, topluluk fiyatları ---------- */
+// Veri ODbL 1.0 lisanslıdır: kaynak belirtilmelidir (arayüzde belirtiliyor).
+
+const OPEN_PRICES = 'https://prices.openfoodfacts.org/api/v1/prices';
+
+export async function fetchOpenPrices(code, today) {
+  try {
+    const url = `${OPEN_PRICES}?product_code=${encodeURIComponent(code)}&currency=TRY&order_by=-date&size=30`;
+    const res = await fetch(url, { headers: { Accept: 'application/json' } });
+    if (!res.ok) return [];
+    const data = await res.json();
+    const best = new Map();
+    for (const it of data?.items || []) {
+      const price = Number(it?.price);
+      if (!(price > 0)) continue;
+      const loc = it.location || {};
+      const store = prettyStore(loc.osm_brand || loc.osm_name || 'Market');
+      if (best.has(store)) continue; // tarihe göre yeniden eskiye geliyor: her mağazanın en yenisi
+      best.set(store, {
+        id: `op-${store}-${it.id}`,
+        store,
+        price: Math.round(price * 100) / 100,
+        updated: isoDay(it.date) || today,
+        where: String(loc.osm_address_city || loc.osm_name || '').slice(0, 80),
+        auto: true,
+        src: 'op',
+      });
+    }
+    return [...best.values()].sort((a, b) => a.price - b.price);
+  } catch {
+    return [];
+  }
+}
+
+// Önce marketfiyati.org.tr, ek olarak Open Prices. Biri çalışmazsa diğeriyle devam edilir.
+export async function findEverywhere(cfg, code, today) {
+  let main = null;
+  let mainErr = null;
+  try {
+    main = await findByBarcode(cfg, code, today);
+  } catch (e) {
+    mainErr = e;
+  }
+  const op = await fetchOpenPrices(code, today);
+  if (main) {
+    return { product: { ...main, offers: [...main.offers, ...op] }, warning: '' };
+  }
+  if (op.length) {
+    const off = await lookupOpenFoodFacts(code);
+    return {
+      product: { barcode: code, name: off?.name || `Ürün ${code}`, brand: off?.brand || '', category: off?.category || '', size: off?.size || '', mfId: '', live: true, approx: false, offers: op },
+      warning: mainErr ? mainErr.message : '',
+    };
+  }
+  if (mainErr) throw mainErr;
+  return null;
+}
+
+export async function refreshEverywhere(cfg, product, today) {
+  let main = [];
+  let mainErr = null;
+  try {
+    main = await refreshOffers(cfg, product, today);
+  } catch (e) {
+    mainErr = e;
+  }
+  const op = await fetchOpenPrices(product.barcode, today);
+  if (mainErr && !op.length) throw mainErr;
+  return [...main, ...op];
+}
