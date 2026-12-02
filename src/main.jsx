@@ -9,7 +9,7 @@ import {
   unitPrice, validEAN,
 } from './lib.js';
 import { registerSW } from './pwa.js';
-import { parseOwnData } from './ownData.js';
+import { autoMatch, fold, mergeOffers, parseOwnData, rankEntries } from './ownData.js';
 import { OpError, login as opLogin, searchStores, submitPrice } from './openprices.js';
 import { DEFAULT_LIVE, cleanLive, diagnose, findEverywhere, findSimilar, getPosition, refreshEverywhere } from './market.js';
 
@@ -618,12 +618,42 @@ function LiveSettings({ live, setLive }) {
   );
 }
 
+function OwnPickSheet({ entries, cand, onPick, onClear, onClose }) {
+  const [q, setQ] = useState('');
+  const ranked = useMemo(() => {
+    const base = cand ? rankEntries(entries, cand) : entries.map((entry) => ({ entry, score: 0 }));
+    const t = fold(q);
+    return base.filter((r) => !t || fold(r.entry.name).includes(t)).slice(0, 40);
+  }, [entries, cand, q]);
+  return (
+    <Sheet title="Kendi listemden seç" onClose={onClose}>
+      {cand && <p className="field-help flush">Okutulan ürün: <b>{[cand.brand, cand.name, cand.size].filter(Boolean).join(' ')}</b></p>}
+      <div className="field" style={{ marginTop: 10 }}>
+        <input className="input" data-autofocus value={q} placeholder="Listende ara" autoComplete="off" onChange={(e) => setQ(e.target.value)} />
+      </div>
+      {ranked.length === 0 && <p className="field-help">Listende eşleşen ürün yok.</p>}
+      <ul className="offers">
+        {ranked.map((r) => (
+          <li key={r.entry.key} className="offer">
+            <span className="offer-text">
+              <strong>{r.entry.name}</strong>
+              <small>{[r.entry.size, `${r.entry.offers.length} mağaza`, r.entry.offers[0] ? `${r.entry.offers[0].store} ${fmtMoney(r.entry.offers[0].price)}` : ''].filter(Boolean).join(' · ')}</small>
+            </span>
+            <button type="button" className="btn sm primary" onClick={() => onPick(r.entry)}>Bu</button>
+          </li>
+        ))}
+      </ul>
+      {onClear && <button type="button" className="btn block" style={{ marginTop: 12 }} onClick={onClear}>Eşleşmeyi kaldır</button>}
+    </Sheet>
+  );
+}
+
 function OwnDataSettings({ own, status, hasImport, onImportOwn, onClearOwn }) {
   return (
     <section className="set-group">
       <h3>Kendi fiyat verim</h3>
       <Note icon="info" tone="plain">
-        Depodaki <b>public/veri/fiyatlarim.txt</b> dosyası otomatik okunur. {status === 'ok' ? `Şu an ${own.priceLines} fiyat, ${own.productCount} ürün yüklü.` : 'Dosya okunuyor…'}
+        Depodaki <b>public/veri/fiyatlarim.txt</b> dosyası otomatik okunur. {status === 'ok' ? `Şu an ${own.priceLines} fiyat, ${own.productCount + own.namedCount} ürün yüklü.` : 'Dosya okunuyor…'}
         {own.errors.length > 0 && ` ${own.errors.length} satır atlandı.`}
       </Note>
       {own.errors.length > 0 && (
@@ -714,6 +744,14 @@ function App() {
   const [ownStatus, setOwnStatus] = useState('loading');
   const [ownImport, setOwnImport] = useStored('mb_own', '', (v) => (typeof v === 'string' ? v : ''));
   const own = useMemo(() => parseOwnData(`${ownText}\n${ownImport}`), [ownText, ownImport]);
+  const [ownMap, setOwnMap] = useStored('mb_own_map', {}, (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {}));
+  // Barkodlu satırlar + (eşleşmişse) ada göre satırlar, mağaza başına en yeni fiyat.
+  const ownOffersFor = (p) => {
+    const direct = own.products.get(p.barcode)?.offers || [];
+    const k = ownMap[p.barcode]?.key;
+    const named = (k && own.named.get(k)?.offers) || [];
+    return mergeOffers(direct, named);
+  };
   const [op, setOp] = useStored('mb_op', { token: '', user: '' }, (v) => (v && typeof v.token === 'string' && typeof v.user === 'string' ? { token: v.token, user: v.user } : { token: '', user: '' }));
   const [alts, setAlts] = useState({ code: null, items: [], loading: false, error: '' });
   const altCache = useRef(new Map());
@@ -753,12 +791,29 @@ function App() {
   useEffect(() => {
     if (ownStatus !== 'ok') return;
     setProducts((l) => l.map((p) => {
-      const mine = own.products.get(p.barcode)?.offers || [];
+      const mine = ownOffersFor(p);
       const rest = p.offers.filter((o) => o.src !== 'own');
       if (!mine.length && rest.length === p.offers.length) return p;
       return { ...p, offers: [...mine, ...rest] };
     }));
-  }, [own, ownStatus]);
+  }, [own, ownStatus, ownMap]);
+
+  // Okutulan/kayıtlı ürünün adı, listendeki bir ürünle çok iyi uyuşuyorsa kendiliğinden bağla.
+  useEffect(() => {
+    if (ownStatus !== 'ok' || !own.named.size) return;
+    const entries = [...own.named.values()];
+    const next = { ...ownMap };
+    let changed = false;
+    for (const p of products) {
+      const cur = ownMap[p.barcode];
+      if (cur && cur.how === 'auto' && cur.key && !own.named.has(cur.key)) { delete next[p.barcode]; changed = true; continue; }
+      if (p.demo || cur !== undefined) continue;
+      const m = autoMatch(entries, p);
+      if (m) { next[p.barcode] = { key: m.key, how: 'auto' }; changed = true; }
+    }
+    if (changed) setOwnMap(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [products, own, ownStatus]);
 
   /* --- Bildirim --- */
   const notify = useCallback((msg, tone = 'ok') => setToast({ id: uid(), msg, tone }), []);
@@ -872,7 +927,7 @@ function App() {
     try {
       const cfg = await withLocation();
       const fresh = await refreshEverywhere(cfg, p, todayISO());
-      const mine = own.products.get(p.barcode)?.offers || [];
+      const mine = ownOffersFor(p);
       const clean = (list) => list.map((o) => sanitizeProduct({ barcode: p.barcode, offers: [o] }).offers[0]).filter(Boolean);
       setProducts((l) => l.map((x) => (x.barcode === p.barcode ? { ...x, offers: [...clean(mine), ...clean(fresh), ...x.offers.filter((o) => !o.auto)] } : x)));
       if (!quiet) notify(fresh.length ? `${fresh.length} mağaza fiyatı güncellendi` : 'Yakında güncel fiyat bulunamadı', fresh.length ? 'ok' : 'error');
@@ -939,6 +994,19 @@ function App() {
     setProducts((l) => l.map((p) => (p.barcode === code ? { ...p, offers: p.offers.filter((o) => o.id !== id) } : p)));
     notify('Fiyat silindi');
   };
+
+  function pickOwn(code, entry) {
+    if (!products.some((p) => p.barcode === code)) {
+      const clean = sanitizeProduct({ barcode: code, name: entry.name, size: entry.size, offers: [] });
+      if (!clean) return;
+      setProducts((l) => [clean, ...l]);
+      setTimeout(() => openProduct(code), 0);
+    }
+    setOwnMap((m) => ({ ...m, [code]: { key: entry.key, how: 'manual' } }));
+    dismissSheet();
+    notify('Kendi listenle eşleştirildi');
+  }
+  const clearOwnLink = (code) => { setOwnMap((m) => ({ ...m, [code]: { key: null, how: 'manual' } })); dismissSheet(); notify('Eşleşme kaldırıldı'); };
 
   function importOwn(e) {
     const file = e.target.files?.[0];
@@ -1076,6 +1144,9 @@ function App() {
           <button type="button" className="btn primary" onClick={() => openSheet({ type: 'edit', create: true, product: { barcode: canonicalCode(queryDigits) } })}>
             <Icon name="plus" size={18} />Ürün kaydı oluştur
           </button>
+          {own.named.size > 0 && (
+            <button type="button" className="btn" onClick={() => openSheet({ type: 'ownpick', code: canonicalCode(queryDigits), product: null })}>Kendi listemden seç</button>
+          )}
         </EmptyState>
       )}
       {results.length === 0 && looksLikeCode && explainBarcode(queryDigits) && (
@@ -1154,7 +1225,17 @@ function App() {
                 <button type="button" className="btn sm primary" onClick={() => openSheet({ type: 'offer', code: p.barcode })}><Icon name="plus" size={16} strokeWidth={2.2} />Fiyat ekle</button>
               </span>
             </div>
- {offers.some((o) => o.src === 'op') && <Note tone="plain" icon="info">Topluluk fiyatları Open Prices (Open Food Facts) kaynaklıdır, ODbL lisanslıdır, © Open Food Facts katkıcıları. Gönüllüler girdiği için eski olabilir.</Note>}
+ {own.named.size > 0 && (() => {
+              const m = ownMap[p.barcode];
+              const e = m?.key ? own.named.get(m.key) : null;
+              return (
+                <p className="field-help" style={{ margin: '4px 0 10px' }}>
+                  {e ? <>Kendi listendeki <b>“{e.name}”</b> ile {m.how === 'auto' ? 'otomatik eşleşti' : 'eşleştirdin'}. </> : 'Kendi listendeki fiyatlar bu ürünle eşleşmedi. '}
+                  <button type="button" className="link-btn" onClick={() => openSheet({ type: 'ownpick', code: p.barcode, product: p })}>{e ? 'Değiştir' : 'Kendi listemden seç'}</button>
+                </p>
+              );
+            })()}
+            {offers.some((o) => o.src === 'op') && <Note tone="plain" icon="info">Topluluk fiyatları Open Prices (Open Food Facts) kaynaklıdır, ODbL lisanslıdır, © Open Food Facts katkıcıları. Gönüllüler girdiği için eski olabilir.</Note>}
             {p.approx && <Note tone="warn" icon="alert">Bu ürün barkodla değil ada göre eşleşti. Paketin aynı olduğundan emin ol.</Note>}
             {offers.length > 0 ? (
               <>
@@ -1312,6 +1393,10 @@ function App() {
       )}
       {sheet?.type === 'offer' && selected && (
         <OfferSheet product={selected} stores={stores} onClose={closeSheet} onSave={(o, c) => addOffer(sheet.code, o, c)} op={op} setOp={setOp} geo={{ lat: mkt.lat, lon: mkt.lon }} />
+      )}
+      {sheet?.type === 'ownpick' && (
+        <OwnPickSheet entries={[...own.named.values()]} cand={sheet.product} onClose={closeSheet}
+          onPick={(e) => pickOwn(sheet.code, e)} onClear={sheet.product && ownMap[sheet.code]?.key ? () => clearOwnLink(sheet.code) : null} />
       )}
       {sheet?.type === 'settings' && (
         <SettingsSheet onClose={closeSheet} theme={theme} setTheme={setTheme}

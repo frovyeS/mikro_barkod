@@ -1,22 +1,26 @@
 # MİKRO BARKOD — KENDİ FİYAT DOSYAM
-# Marketten çektiğin fotoğraflardaki fiyatları buraya yaz. Barkod okutulunca bu fiyatlar anında çıkar.
+# Marketten çektiğin fotoğraflardaki fiyatları buraya yaz. BARKOD YAZMAN GEREKMİYOR.
+# Barkod okutunca uygulama ürünün adını bulur ve senin listendeki ürünle kendisi eşleştirir.
+# Emin olamazsa ürün sayfasında "Kendi listemden seç" ile sana sorar; seçtiğin eşleşme hatırlanır.
 #
 # HER SATIR BİR FİYAT GÖZLEMİ. Alanlar noktalı virgülle (;) ayrılır, bu sırayla:
-#   barkod ; mağaza ; fiyat ; tarih ; ürün adı ; marka ; paket ; kategori ; şube
+#   ürün adı ; mağaza ; fiyat ; tarih ; paket ; şube ; barkod
 #
-# İlk dördü ZORUNLU, gerisi isteğe bağlı (boş bırakabilirsin ama ; işaretlerini koru).
-#   barkod : 8, 13 veya 14 haneli, rakam
-#   fiyat  : 42,90 veya 42.90
-#   tarih  : gün.ay.yıl  ->  01.12.2026  (01/12/2026 ve 2026-12-01 de olur). İleri tarih olmaz.
-#   paket  : 1 L, 500 g, 6 adet  (birim fiyat bundan hesaplanır)
+# İlk dördü ZORUNLU, gerisi isteğe bağlı (boş bırakabilirsin).
+#   ürün adı : MARKA + ürün + gramaj yaz, ne kadar net olursa eşleşme o kadar iyi olur.
+#              İyi: Pınar Tam Yağlı Süt 1 L     Zayıf: süt
+#   fiyat    : 42,90 veya 42.90
+#   tarih    : gün.ay.yıl  ->  01.12.2026  (01/12/2026 ve 2026-12-01 de olur). İleri tarih olmaz.
+#   paket    : 1 L, 500 g, 6 adet. Boşsa ürün adının içindeki gramaj kullanılır. Gramaj farklıysa eşleşmez.
+#   barkod   : biliyorsan yaz, eşleştirme kesinleşir (8, 13 veya 14 haneli).
 #
-# Aynı ürün için ürün adı/marka/paket bir satırda yazılması yeter, diğer satırlarda boş bırakabilirsin.
 # Aynı ürün ve mağaza için birden çok tarih yazarsan EN YENİ tarihli fiyat gösterilir.
 # # ile başlayan satırlar ve boş satırlar yok sayılır.
 #
 # ÖRNEKLER (başındaki # işaretini kaldırıp kendi verinle değiştir):
-# 8690504012344;A101;42,90;01.12.2026;Tam Yağlı Süt;Pınar;1 L;Süt ürünleri;Siirt Merkez
-# 8690504012344;BİM;41,50;02.12.2026
+# Pınar Tam Yağlı Süt 1 L;A101;42,90;01.12.2026
+# Pınar Tam Yağlı Süt 1 L;BİM;41,50;01.12.2026;;Siirt Merkez
+# Ülker Çikolatalı Gofret;Migros;9,75;30.11.2026;38 g
 #
 # Hatalı satırlar uygulamada Ayarlar > Kendi fiyat verim bölümünde, satır numarasıyla listelenir.
 #
